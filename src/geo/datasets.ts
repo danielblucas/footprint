@@ -219,7 +219,7 @@ export function countryIso(feature: Feature): string {
   return (props.ADMIN as string) ?? "?";
 }
 
-export function stateIso(feature: Feature): string {
+export function stateIso(feature: Pick<Feature, "properties">): string {
   const props = feature.properties ?? {};
   const iso = props.iso_3166_2 as string | undefined;
   if (iso && iso !== "-99" && iso !== "") return iso;

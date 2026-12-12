@@ -9,6 +9,7 @@ src-tauri/gen/schemas/
 
 # Raw Google Timeline exports — keep local only (contains precise GPS history)
 public/data/timeline-raw/
+public/data/visited.json.tmp-*
 
 # macOS
 .DS_Store

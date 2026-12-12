@@ -54,7 +54,7 @@
           <input
             id="search-input"
             type="search"
-            placeholder="Search countries, regions, cities…"
+            placeholder="Search places…"
             autocomplete="off"
             spellcheck="false"
             aria-label="Search places"
@@ -62,20 +62,22 @@
           />
           <ul id="search-results" class="search-results" hidden></ul>
         </section>
-        <section id="stats" class="stats" hidden></section>
         <section id="layer-toggles" class="layer-toggles" hidden>
           <h2>View</h2>
           <label><input type="radio" name="layer" value="countries" checked /> <span>Countries</span></label>
           <label><input type="radio" name="layer" value="states" /> <span>Regions</span></label>
           <label><input type="radio" name="layer" value="cities" /> <span>Cities</span></label>
+          <div class="map-tools">
+            <button id="fit-visited" type="button">Fit visited places</button>
+            <span class="legend">Visited</span>
+          </div>
         </section>
-        <!-- Import lives at the bottom: once data exists it's a rarely-used re-import,
-             so stats lead. On first run stats/toggles are hidden, so the dropzone
-             still sits right under the header. -->
         <section id="dropzone" class="dropzone">
-          <p>Drop your Google Timeline JSON here</p>
-          <p class="hint">or <label class="link">click to choose a file<input type="file" id="file-input" accept=".json,application/json" hidden /></label></p>
+          <p>Import Google Timeline JSON</p>
+          <p class="hint"><button type="button" id="choose-file" class="link">Choose a file</button> or drop it here<input type="file" id="file-input" accept=".json,application/json" hidden /></p>
         </section>
+        <div id="sync-status" role="status" hidden></div>
+        <section id="stats" class="stats" hidden></section>
         <section id="onboarding" class="onboarding">
           <p class="onboarding-lead">Footprint lights up every country, region, and city you've visited — straight from your Google Maps Timeline. Drop your export above to begin.</p>
           <details class="onboarding-how">

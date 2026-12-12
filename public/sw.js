@@ -1,27 +1,16 @@
-// Offline support for the web/PWA build. Registered by main.ts in production
-// browser builds only (never in dev or the Tauri shell).
-//
-// Strategy:
-// - App shell ("./", manifest, basemap styles, logo): precached at install;
-//   navigations are network-first with the cached shell as offline fallback.
-// - Reference data + visited.json: stale-while-revalidate — served instantly
-//   from cache (this is what makes offline work), refreshed in the background
-//   so the next open shows newly synced data. The background fetch rides the
-//   HTTP cache's validators, so an unchanged 26 MB GeoJSON costs a 304.
-// - Hashed /assets/ bundles + fonts: cache-first (immutable by construction).
-// - CARTO basemap tiles/glyphs/sprites: cache-first, capped — recently viewed
-//   areas keep their basemap detail offline; everything else still renders
-//   from the local GeoJSON (fills, outlines, dots).
-//
-// Bump VERSION whenever the caching logic here changes — it drops old caches.
-
-const VERSION = "v2";
+// The build injects the current bundle paths and content version.
+const VERSION = "__VERSION__";
 const CACHE = `footprint-${VERSION}`;
 const TILE_CACHE = `footprint-tiles-${VERSION}`;
 const TILE_LIMIT = 600;
 
 const PRECACHE = [
   "./",
+  "./data/countries.geojson",
+  "./data/cities.geojson",
+  "./data/regions.json",
+  "./data/visited.json",
+  ...[/* bundles */],
   "./manifest.webmanifest",
   "./logo.svg",
   "./basemap/positron.json",
@@ -42,7 +31,7 @@ self.addEventListener("activate", (event) => {
     caches
       .keys()
       .then((keys) =>
-        Promise.all(keys.filter((k) => k !== CACHE && k !== TILE_CACHE).map((k) => caches.delete(k))),
+        Promise.all(keys.filter((k) => /^footprint-(tiles-)?(v[0-9]+|[a-f0-9]{16})$/.test(k) && k !== CACHE && k !== TILE_CACHE).map((k) => caches.delete(k))),
       )
       .then(() => self.clients.claim()),
   );
@@ -54,26 +43,13 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(req.url);
 
   if (url.origin === location.origin) {
-    // visited.json is fetched with a ?t= cache-buster — key it by pathname so
-    // every load updates the same entry instead of growing the cache.
     if (url.pathname.endsWith("/data/visited.json")) {
-      event.respondWith(staleWhileRevalidate(event, req, url.pathname));
+      event.respondWith(latestVisits(req, url.pathname));
       return;
     }
-    if (url.pathname.endsWith(".geojson") || url.pathname.includes("/basemap/")) {
-      event.respondWith(staleWhileRevalidate(event, req, req));
-      return;
-    }
+    // Keep HTML and its hashed assets together until the next worker installs.
     if (req.mode === "navigate") {
-      event.respondWith(
-        fetch(req)
-          .then((res) => {
-            const copy = res.clone();
-            event.waitUntil(caches.open(CACHE).then((cache) => putSafe(cache, "./", copy)));
-            return res;
-          })
-          .catch(() => caches.match("./")),
-      );
+      event.respondWith(cacheFirst(new Request(self.registration.scope), CACHE));
       return;
     }
     event.respondWith(cacheFirst(req, CACHE));
@@ -102,22 +78,24 @@ async function putSafe(cache, key, res) {
   }
 }
 
-async function staleWhileRevalidate(event, req, cacheKey) {
+async function latestVisits(req, key) {
   const cache = await caches.open(CACHE);
-  const cached = await cache.match(cacheKey);
-  const refresh = fetch(req)
-    .then(async (res) => {
-      if (res.ok) await putSafe(cache, cacheKey, res.clone());
-      return res;
-    })
-    .catch(() => cached);
-  // Hold the worker open for the background refresh. Without this the browser is
-  // free to shut it down the moment the cached response is returned, which turns
-  // "newly synced data shows on the next open" into "the open after that". Only
-  // needed on the cache-hit path — on a miss `refresh` is the response itself,
-  // and respondWith already keeps the worker alive for it.
-  if (cached) event.waitUntil(refresh);
-  return cached ?? refresh;
+  try {
+    const response = await fetch(req, { cache: "no-store", signal: AbortSignal.timeout(5000) });
+    if (!response.ok) throw new Error("Summary unavailable");
+    const summary = await response.clone().json();
+    if (!["countries", "states", "cities"].every(k => Array.isArray(summary[k]))) {
+      throw new Error("Invalid summary");
+    }
+    await putSafe(cache, key, response.clone());
+    return response;
+  } catch (error) {
+    const saved = await cache.match(key);
+    if (!saved) throw error;
+    const headers = new Headers(saved.headers);
+    headers.set("X-Footprint-Offline", "1");
+    return new Response(saved.body, { headers });
+  }
 }
 
 async function cacheFirst(req, cacheName) {

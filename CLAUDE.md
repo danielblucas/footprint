@@ -39,9 +39,10 @@ as a **native macOS desktop app** (built with Tauri, read/write).
   meta tags in `index.html` (icons in `public/icons/`). The read-only web build is
   what gets installed. `public/sw.js` (registered by `main.ts` in production
   browser builds only — never dev or Tauri) makes it work offline: precached app
-  shell, stale-while-revalidate for `visited.json` + reference GeoJSON (new data
-  shows on the *next* open), capped cache-first for CARTO tiles. Bump `VERSION`
-  in `sw.js` when its caching logic changes.
+  shell, country and city data, region index and summary. The worker fetches
+  the latest summary on each open with a cached fallback. Region geometry and
+  CARTO tiles cache on demand. Vite injects build assets and a content hash into
+  the worker and copies only allowlisted public files.
 
 ## Commands
 
@@ -79,7 +80,7 @@ The import pipeline is the heart of the app:
 3. **Persistence** (`src/store/visitedFile.ts`) — merges new visits into the
    existing set and writes `visited.json`. **Saving only works in the Tauri
    (desktop) build**; in the browser the store is read-only and `saveVisited`
-   throws. Raw imports are also archived to `timeline-raw/` (gitignored — they
+   throws. Raw imports are also archived to private app storage (they
    contain precise GPS history).
 4. **Render** (`src/map/` + `src/ui/`) — `layers.ts` tags every reference feature
    with `visited: 0|1` and drives MapLibre fill/line/circle layers; `sidebar.ts`
@@ -94,8 +95,7 @@ The import pipeline is the heart of the app:
    triggers (don't move these into the per-layer `ensure*` functions, or each
    theme toggle re-registers a duplicate handler).
 5. **Search** (`src/ui/search.ts`) — the sidebar search box indexes the same
-   three reference datasets (built on first focus, which also triggers the lazy
-   states/cities downloads), so every result is a feature the map can render and
+   three reference datasets (region properties come from a generated index), so every result is a feature the map can render and
    (on desktop) mark visited — deliberately no external geocoder. Selecting a
    result switches to that layer (`activateLayer` in `main.ts`), flies to it
    (`flyToFeature`), and opens the standard inspect popup (`openFeaturePopup`,
@@ -125,16 +125,15 @@ nations, not territories — but the territory polygons still render as visited.
   absolute path in `src-tauri/src/lib.rs::get_data_dir` (`~/Developer/Footprint/
   public/data`). Desktop and web therefore share **one** file: an import shows up
   as an uncommitted change, and `scripts/sync-visited.sh` publishes it with no
-  copying. Raw imports archive to that directory's gitignored `timeline-raw/`.
-- **Web app** fetches the same committed `public/data/visited.json` (read-only).
-- `scripts/sync-visited.sh` commits and pushes it — the bridge to the web build.
-- **Moving or renaming the repo breaks the desktop app**, silently: `loadVisited`
-  reads a missing file as "no data", so it opens empty rather than erroring. Fix
-  by updating `get_data_dir` **and** the `fs:scope` paths in
-  `capabilities/default.json` together — a mismatch builds fine and then denies
-  every write at runtime. (Before Aug 2026 this pointed at
-  `~/Documents/Claude/Footprint`, which was iCloud-synced; the separate-live-data
-  split it created meant a manual copy step that silently went stale.)
+  copying. Each save checks for external edits, backs up the previous summary
+  in Tauri app data, then replaces the original with a same-directory rename.
+- **Private files** live in Tauri app data under `com.danielblucas.footprint`.
+  The previous summary is `visited.backup.json`. Raw imports go in `timeline-raw/`.
+  Older copies under `public/data/timeline-raw/` are excluded from builds.
+- **Web app** fetches the committed summary. Use `scripts/sync-visited.sh` to publish it.
+- If moving the checkout, update both `get_data_dir` and the filesystem scope.
+  Missing or unreadable data pauses editing until restored.
+
 
 ## Deployment
 
@@ -172,7 +171,7 @@ renders.
 - **CSP is strict** in both `index.html` and `tauri.conf.json`. Adding any new
   external resource (tiles, fonts, APIs) means updating both Content-Security-Policy
   declarations.
-- **Privacy:** raw timeline exports (`public/data/timeline-raw/`) are gitignored on
+- **Privacy:** legacy archives (`public/data/timeline-raw/`) are gitignored on
   purpose — they hold precise location history and must never be committed.
 - The "states" layer is labeled **"Regions"** in the UI; the internal name remains
   `states` throughout the code and `visited.json`.
