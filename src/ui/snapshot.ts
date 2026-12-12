@@ -76,7 +76,7 @@ export async function saveSnapshot(map: MlMap, stats: SnapshotStats): Promise<vo
   // Footer.
   ctx.fillStyle = muted;
   ctx.font = `500 ${Math.round(12 * scale)}px ${fontSans}`;
-  ctx.fillText("Made with Footprint", cx, h + Math.round(76 * scale));
+  ctx.fillText("Made with Footprint  ·  © OpenStreetMap contributors, © CARTO", cx, h + Math.round(76 * scale));
 
   const blob = await new Promise<Blob | null>((resolve) => out.toBlob(resolve, "image/png"));
   if (!blob) {

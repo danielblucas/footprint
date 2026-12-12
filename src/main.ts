@@ -4,11 +4,11 @@ import "./ui/styles.css";
 import maplibregl from "maplibre-gl";
 import { setupDropzone } from "./import/dropzone";
 import { joinVisits, nearestCity } from "./geo/spatialJoin";
-import { loadVisited, saveVisited, saveRawImport, mergeVisited, isTauri } from "./store/visitedFile";
+import { loadVisited, saveVisited, saveRawImport, mergeVisited, isTauri, fromCache } from "./store/visitedFile";
 import { createMap, setMapTheme, setProjection, type MapTheme, type MapProjection } from "./map/map";
-import { initLayers, setLayer, applyLayer, initInteractions, setToggleHandler, setHomeHandler, setHomePoint, flyToFeature, openFeaturePopup } from "./map/layers";
+import { initLayers, setLayer, applyLayer, initInteractions, setToggleHandler, setHomeHandler, setHomePoint, flyToFeature, openFeaturePopup, fitVisited } from "./map/layers";
 import { renderStats } from "./ui/sidebar";
-import { initSearch } from "./ui/search";
+import { initSearch, resolveFeature } from "./ui/search";
 import { showToast } from "./ui/toast";
 import { saveSnapshot } from "./ui/snapshot";
 import { countCountries, countContinents, countsByContinent, cityExtremes, furthestCity, loadCities } from "./geo/datasets";
@@ -56,6 +56,9 @@ function initialSidebarState(): "open" | "closed" {
 }
 
 function setSidebar(state: "open" | "closed", persist = true) {
+  const sidebar = document.getElementById("sidebar")!;
+  if (state === "closed" && sidebar.contains(document.activeElement)) sidebarToggleBtn.focus();
+  sidebar.inert = state === "closed";
   appEl.setAttribute("data-sidebar", state);
   sidebarToggleBtn.setAttribute("aria-expanded", state === "open" ? "true" : "false");
   if (persist && !isMobile()) {
@@ -135,6 +138,27 @@ const onMapReady = new Promise<void>((resolve) => {
 // settle at the wrong dimensions before MapLibre's internal observer fires.
 new ResizeObserver(() => map.resize()).observe(mapEl);
 
+const statusEl = document.getElementById("sync-status")!;
+function showStatus(message: string) {
+  const refresh = document.createElement("button");
+  refresh.textContent = "Reload";
+  refresh.onclick = () => {
+    if (previewBadge.hidden || confirm("Discard your unsaved preview and reload?")) location.reload();
+  };
+  statusEl.replaceChildren(message, refresh);
+  statusEl.hidden = false;
+}
+
+document.getElementById("choose-file")!.onclick = () => fileInput.click();
+document.getElementById("fit-visited")!.onclick = async () => {
+  if (isMobile()) setSidebar("closed");
+  try {
+    await fitVisited(map);
+  } catch {
+    showToast("Could not fit places. Check your connection and try again.", { variant: "error" });
+  }
+};
+
 let current: VisitedFile = { countries: [], states: [], cities: [], updatedAt: 0 };
 
 // US states use ISO 3166-2 "US-XX" codes; DC isn't a state, so it's excluded.
@@ -184,6 +208,14 @@ async function renderFromCurrent() {
     statsEl.replaceChildren();
     togglesEl.hidden = true;
     snapshotBtn.hidden = true;
+  }
+  if (isTauri()) {
+    statusEl.hidden = true;
+  } else if (!previewBadge.hidden) {
+    showStatus("Preview only");
+  } else {
+    const date = current.updatedAt ? new Date(current.updatedAt).toLocaleDateString() : "unknown";
+    showStatus((fromCache ? "Offline copy · " : "Last updated · ") + date);
   }
   updateHomeMarker();
   // Keep the layer module's home state current so popups can show a "Your home"
@@ -256,7 +288,7 @@ async function toggleVisited(kind: LayerKind, id: string): Promise<boolean> {
 
 async function bootstrap() {
   // Offline support, web/PWA build only: sw.js caches the app shell and serves
-  // data stale-while-revalidate. Skipped in dev (would fight HMR) and in Tauri
+  // the last valid summary. Skipped in dev (would fight HMR) and in Tauri
   // (files are already local). Registration is non-blocking and non-fatal.
   if (import.meta.env.PROD && !isTauri() && "serviceWorker" in navigator) {
     navigator.serviceWorker
@@ -264,6 +296,7 @@ async function bootstrap() {
       .catch((err) => console.error("Service worker registration failed:", err));
   }
   current = await loadVisited();
+  fileInput.disabled = false;
   await renderFromCurrent();
   initInteractions(map);
   setToggleHandler(toggleVisited);
@@ -334,12 +367,16 @@ setupDropzone(dropzoneEl, fileInput, async (result, fileName) => {
   };
   if (isTauri()) {
     current = await saveVisited(merged);
-    await saveRawImport(fileName, {
-      source: fileName,
-      importedAt: Date.now(),
-      visits: result.visits,
-      points: result.points,
-    });
+    try {
+      await saveRawImport(fileName, {
+        source: fileName,
+        importedAt: Date.now(),
+        visits: result.visits,
+        points: result.points,
+      });
+    } catch {
+      showToast("Visits saved. Private archive failed. Keep the original export.", { variant: "error", duration: 12000 });
+    }
     await renderFromCurrent();
     showToast(importSummary(added), { variant: "success" });
   } else {
@@ -362,6 +399,7 @@ const layerInputs = Array.from(document.querySelectorAll<HTMLInputElement>('inpu
 // Switch the map to a view layer, keeping the radio toggles in sync. Driven by
 // the radios themselves and by search-result selection. Returns false when the
 // dataset failed to load (the caller shouldn't fly to a feature that isn't there).
+let selectedLayer: LayerKind = "countries";
 async function activateLayer(kind: LayerKind): Promise<boolean> {
   const input = layerInputs.find((i) => i.value === kind);
   if (input && !input.checked) input.checked = true;
@@ -375,8 +413,10 @@ async function activateLayer(kind: LayerKind): Promise<boolean> {
   }
   try {
     await setLayer(map, kind);
+    selectedLayer = kind;
     return true;
   } catch (err) {
+    layerInputs.find(i => i.value === selectedLayer)!.checked = true;
     console.error(`Failed to load ${kind} layer:`, err);
     showToast(`Could not load the ${kind} map data. Check your connection and try again.`, {
       variant: "error",
@@ -410,23 +450,33 @@ initSearch({
     }
     if (!mapReady) await onMapReady;
     if (!(await activateLayer(hit.kind))) return;
-    flyToFeature(map, hit.kind, hit.feature);
+    const feature = await resolveFeature(hit).catch(() => null);
+    if (!feature) {
+      showStatus("Place data changed. Reload to search again.");
+      return;
+    }
+    flyToFeature(map, hit.kind, feature);
     // Opened immediately: the popup is anchored geographically, so it glides
     // with the fly-to animation instead of popping in afterwards.
-    openFeaturePopup(map, hit.kind, hit.feature);
+    openFeaturePopup(map, hit.kind, feature);
   },
 });
 
 themeToggleBtn.addEventListener("click", async () => {
   themeToggleBtn.disabled = true;
-  currentTheme = currentTheme === "dark" ? "light" : "dark";
-  saveTheme(currentTheme);
-  applyThemeToDocument(currentTheme);
-  await setMapTheme(map, currentTheme);
-  // setStyle resets the projection to mercator — restore the chosen one.
-  applyProjection();
-  await renderFromCurrent();
-  themeToggleBtn.disabled = false;
+  const next = currentTheme === "dark" ? "light" : "dark";
+  try {
+    await setMapTheme(map, next);
+    currentTheme = next;
+    saveTheme(next);
+    applyThemeToDocument(next);
+    applyProjection();
+    await renderFromCurrent();
+  } catch {
+    showToast("Theme unavailable. Check your connection and retry.", { variant: "error" });
+  } finally {
+    themeToggleBtn.disabled = false;
+  }
 });
 
 globeToggleBtn.addEventListener("click", () => {
@@ -526,4 +576,8 @@ async function captureWorldSnapshot(): Promise<void> {
   }
 }
 
-void bootstrap();
+fileInput.disabled = true;
+void bootstrap().catch(error => {
+  showStatus(error.message || "Could not load your map.");
+  setSidebar("open", false);
+});

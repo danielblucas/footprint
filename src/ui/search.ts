@@ -14,7 +14,8 @@ export interface SearchHit {
   name: string;
   /** Where it is, e.g. "Georgia, United States" for a city. */
   context: string;
-  feature: Feature;
+  feature: Feature | null;
+  regionIndex?: number;
 }
 
 interface Entry extends SearchHit {
@@ -44,9 +45,22 @@ function str(props: Record<string, unknown> | null | undefined, key: string): st
 }
 
 // Flatten the (cached) datasets into one searchable list. Runs once, on first
-// use; the awaited loads are what trigger the lazy states/cities downloads.
+// use. Region geometry loads only after a region is selected.
+async function regionProperties(): Promise<Record<string, unknown>[]> {
+  const res = await fetch(import.meta.env.BASE_URL + "data/regions.json");
+  if (!res.ok) throw new Error("Region index unavailable");
+  return res.json();
+}
+
+export async function resolveFeature(hit: SearchHit): Promise<Feature> {
+  if (hit.feature) return hit.feature;
+  const feature = (await loadStates()).features[hit.regionIndex!];
+  if (!feature || stateIso(feature) !== hit.id) throw new Error("Region index is outdated");
+  return feature;
+}
+
 async function buildIndex(): Promise<Entry[]> {
-  const [countries, states, cities] = await Promise.all([loadCountries(), loadStates(), loadCities()]);
+  const [countries, states, cities] = await Promise.all([loadCountries(), regionProperties(), loadCities()]);
   const out: Entry[] = [];
   for (const f of countries.features) {
     const p = f.properties;
@@ -63,16 +77,16 @@ async function buildIndex(): Promise<Entry[]> {
       pop: 0,
     });
   }
-  for (const f of states.features) {
-    const p = f.properties;
+  for (const [regionIndex, p] of states.entries()) {
     const name = str(p, "name");
     if (!name) continue;
     out.push({
       kind: "states",
-      id: stateIso(f),
+      id: stateIso({ properties: p }),
       name,
       context: str(p, "admin"),
-      feature: f,
+      feature: null,
+      regionIndex,
       norm: norm(`${name}|${str(p, "name_alt")}`),
       pop: 0,
     });
@@ -135,11 +149,17 @@ export function initSearch(opts: SearchOptions): void {
     indexPromise = buildIndex().then(
       (e) => {
         entries = e;
-        runQuery();
+        if (document.activeElement === input) runQuery();
       },
       (err) => {
         indexPromise = null;
         console.error("Search index failed to load:", err);
+        if (!resultsEl.hidden) {
+          const retry = document.createElement("button");
+          retry.textContent = "Places unavailable. Retry";
+          retry.onclick = () => { ensureIndex(); runQuery(); };
+          resultsEl.replaceChildren(retry);
+        }
       },
     );
   }
@@ -225,6 +245,7 @@ export function initSearch(opts: SearchOptions): void {
     resultsEl.querySelectorAll("button").forEach((b) => {
       b.classList.toggle("active", b.dataset.i === String(i));
     });
+    resultsEl.querySelector(".active")?.scrollIntoView({ block: "nearest" });
   }
 
   function select(i: number): void {

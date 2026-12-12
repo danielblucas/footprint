@@ -10,6 +10,7 @@ export function setupDropzone(
   onImport: Handler,
 ): void {
   const handleFile = async (file: File) => {
+    if (fileInput.disabled || el.classList.contains("processing")) return;
     el.classList.add("processing");
     el.classList.remove("drag-over");
     try {

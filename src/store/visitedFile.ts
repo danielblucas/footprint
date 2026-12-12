@@ -1,10 +1,13 @@
-import { readTextFile, writeTextFile, mkdir, exists } from "@tauri-apps/plugin-fs";
+import { readTextFile, writeTextFile, mkdir, exists, rename } from "@tauri-apps/plugin-fs";
+import { appDataDir } from "@tauri-apps/api/path";
 import { invoke } from "@tauri-apps/api/core";
 import type { HomePoint, RawTimelineImport, VisitedFile } from "../types";
 
 const VISITED_URL = `${import.meta.env.BASE_URL}data/visited.json`;
 
-const EMPTY: VisitedFile = { countries: [], states: [], cities: [], updatedAt: 0 };
+let lastRead: string | undefined;
+let saving = false;
+export let fromCache = false;
 
 export function isTauri(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -44,35 +47,77 @@ function normalizeVisitedShape(data: Partial<VisitedFile>): VisitedFile {
   };
 }
 
+function parseSummary(text: string): VisitedFile {
+  const data = JSON.parse(text);
+  for (const key of ["countries", "states", "cities"]) {
+    if (!Array.isArray(data?.[key]) || !data[key].every((id: unknown) => typeof id === "string")) {
+      throw new Error("Invalid travel summary");
+    }
+  }
+  return normalizeVisitedShape(data);
+}
+
+async function replaceFile(path: string, text: string) {
+  const temp = path + ".tmp-" + crypto.randomUUID();
+  await writeTextFile(temp, text);
+  await rename(temp, path);
+}
+
+function confirmRestore(): Promise<boolean> {
+  const dialog = document.createElement("dialog");
+  dialog.innerHTML = `<form method="dialog">
+    <p>Cannot read visited.json. Restore the previous saved version?</p>
+    <button value="cancel">Cancel</button>
+    <button value="restore">Restore backup</button>
+  </form>`;
+  document.body.append(dialog);
+  return new Promise(resolve => {
+    dialog.onclose = () => {
+      dialog.remove();
+      resolve(dialog.returnValue === "restore");
+    };
+    dialog.showModal();
+  });
+}
+
 export async function loadVisited(): Promise<VisitedFile> {
   if (isTauri()) {
+    const dir = await getDataDir();
+    const path = dir + "/visited.json";
+    if (!(await exists(dir))) throw new Error("Footprint data folder missing. Check ~/Developer/Footprint.");
     try {
-      const dir = await getDataDir();
-      const path = `${dir}/visited.json`;
-      if (!(await exists(path))) return { ...EMPTY };
       const text = await readTextFile(path);
-      return normalizeVisitedShape(JSON.parse(text) as Partial<VisitedFile>);
-    } catch (err) {
-      console.error("loadVisited (Tauri) failed:", err);
-      return { ...EMPTY };
+      const summary = parseSummary(text);
+      lastRead = text;
+      return summary;
+    } catch {
+      const backup = (await appDataDir()) + "/visited.backup.json";
+      if (!(await exists(backup))) throw new Error("Cannot read visited.json. Restore it before editing.");
+      const text = await readTextFile(backup);
+      const summary = parseSummary(text);
+      if (!(await confirmRestore())) {
+        throw new Error("Restore cancelled. Editing paused.");
+      }
+      if (await exists(path)) {
+        const original = await readTextFile(path);
+        await replaceFile(backup + ".damaged-" + Date.now(), original);
+      }
+      await replaceFile(path, text);
+      lastRead = text;
+      return summary;
     }
   }
 
-  try {
-    const res = await fetch(`${VISITED_URL}?t=${Date.now()}`);
-    if (!res.ok) return { ...EMPTY };
-    return normalizeVisitedShape((await res.json()) as Partial<VisitedFile>);
-  } catch {
-    return { ...EMPTY };
-  }
+  const response = await fetch(VISITED_URL, { cache: "no-store" });
+  if (!response.ok) throw new Error("Travel summary unavailable.");
+  fromCache = response.headers.has("X-Footprint-Offline");
+  return parseSummary(await response.text());
 }
 
 export async function saveVisited(merged: Omit<VisitedFile, "updatedAt">): Promise<VisitedFile> {
   if (!isTauri()) {
     throw new Error("Save is not supported in browser mode. Open the Footprint app to save changes.");
   }
-  const dir = await getDataDir();
-  const path = `${dir}/visited.json`;
   const payload: VisitedFile = {
     countries: Array.from(new Set(merged.countries)).sort(),
     states: Array.from(new Set(merged.states)).sort(),
@@ -80,18 +125,31 @@ export async function saveVisited(merged: Omit<VisitedFile, "updatedAt">): Promi
     ...(merged.home ? { home: merged.home } : {}),
     updatedAt: Date.now(),
   };
-  await mkdir(dir, { recursive: true });
-  await writeTextFile(path, JSON.stringify(payload, null, 2) + "\n");
-  return payload;
+  if (saving) throw new Error("Another save is in progress. Try again.");
+  saving = true;
+  try {
+    const path = (await getDataDir()) + "/visited.json";
+    const previous = await readTextFile(path);
+    if (previous !== lastRead) throw new Error("The file changed on disk. Reload before saving.");
+    const storage = await appDataDir();
+    await mkdir(storage, { recursive: true });
+    await replaceFile(storage + "/visited.backup.json", previous);
+    const text = JSON.stringify(payload, null, 2) + "\n";
+    await replaceFile(path, text);
+    lastRead = text;
+    return payload;
+  } finally {
+    saving = false;
+  }
 }
 
 export async function saveRawImport(filename: string, data: RawTimelineImport): Promise<void> {
   if (!isTauri()) {
     throw new Error("Raw import save is not supported in browser mode.");
   }
-  const dir = await getDataDir();
+  const dir = await appDataDir();
   const rawDir = `${dir}/timeline-raw`;
-  const safe = sanitizeFilename(filename);
+  const safe = crypto.randomUUID() + "-" + sanitizeFilename(filename).slice(-160);
   await mkdir(rawDir, { recursive: true });
   await writeTextFile(`${rawDir}/${safe}`, JSON.stringify(data, null, 2) + "\n");
 }

@@ -22,7 +22,7 @@ export function createMap(container: HTMLElement, theme: MapTheme): MlMap {
     style: styleUrl(theme),
     center: [0, 25],
     zoom: 1.4,
-    minZoom: 1,
+    minZoom: -2,
     maxZoom: 16,
     renderWorldCopies: false,
     // Retain the WebGL backbuffer so the snapshot feature can read pixels off the
@@ -62,13 +62,20 @@ export function setProjection(map: MlMap, projection: MapProjection): void {
   }
 }
 
-export function setMapTheme(map: MlMap, theme: MapTheme): Promise<void> {
-  return new Promise((resolve) => {
+export async function setMapTheme(map: MlMap, theme: MapTheme): Promise<void> {
+  const response = await fetch(styleUrl(theme), { signal: AbortSignal.timeout(10000) });
+  if (!response.ok) throw new Error("Style unavailable");
+  const style = await response.json();
+  return new Promise((resolve, reject) => {
     const onStyleLoad = () => {
-      map.off("style.load", onStyleLoad);
+      clearTimeout(timer);
       resolve();
     };
-    map.on("style.load", onStyleLoad);
-    map.setStyle(styleUrl(theme));
+    const timer = setTimeout(() => {
+      map.off("style.load", onStyleLoad);
+      reject(new Error("Style timed out"));
+    }, 10000);
+    map.once("style.load", onStyleLoad);
+    map.setStyle(style, { diff: false });
   });
 }

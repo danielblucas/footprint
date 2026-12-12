@@ -1,6 +1,7 @@
 import maplibregl, { type Map as MlMap } from "maplibre-gl";
 import type { FeatureCollection, Feature, Polygon, MultiPolygon, Point } from "geojson";
 import { loadCountries, loadStates, loadCities, countryIso, stateIso, cityId } from "../geo/datasets";
+import { showToast } from "../ui/toast";
 import { isTauri } from "../store/visitedFile";
 import type { LayerKind, HomePoint } from "../types";
 
@@ -375,16 +376,7 @@ export function setHomeHandler(fn: HomeHandler): void {
   homeHandler = fn;
 }
 
-// Bind the popup's write-mode buttons (Mark/Unmark + Set as home). After either
-// action `setHTML` rebuilds the popup DOM, spending the `{ once: true }`
-// listeners, so we re-wire. `ll` is the [lng, lat] the popup is anchored at —
-// what "Set as home" snaps from.
-//
-// The home flag is re-derived on each (re-)wire rather than captured as a
-// parameter: both handlers await main.ts, which persists the change and pushes
-// the new pin through `setHomePoint` before resolving, so by re-render time
-// `currentHome` is already current. Capturing it left a popup showing "Set as
-// home" for a place that had just become home.
+// Rebind both actions after replacing the popup content.
 function wirePopupActions(
   p: maplibregl.Popup,
   kind: LayerKind,
@@ -395,38 +387,28 @@ function wirePopupActions(
   if (!root) return;
 
   const toggleBtn = root.querySelector<HTMLButtonElement>(".fp-popup-toggle");
-  if (toggleBtn && toggleHandler) {
-    toggleBtn.addEventListener(
-      "click",
-      async () => {
-        toggleBtn.disabled = true;
-        const nowVisited = await toggleHandler!(kind, visitedId(kind, feature));
-        const props = { ...(feature.properties ?? {}), visited: nowVisited ? 1 : 0 };
-        p.setHTML(contentFor(kind, props, true, isHomeFeature(kind, feature)));
-        wirePopupActions(p, kind, feature, ll);
-      },
-      { once: true },
-    );
-  }
-
   const homeBtn = root.querySelector<HTMLButtonElement>(".fp-popup-home");
+  async function update(action: () => Promise<void>) {
+    if (toggleBtn) toggleBtn.disabled = true;
+    if (homeBtn) homeBtn.disabled = true;
+    try {
+      await action();
+      p.setHTML(contentFor(kind, feature.properties, true, isHomeFeature(kind, feature)));
+      wirePopupActions(p, kind, feature, ll);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Save failed. Please retry.", { variant: "error" });
+      if (toggleBtn) toggleBtn.disabled = false;
+      if (homeBtn) homeBtn.disabled = false;
+    }
+  }
+  if (toggleBtn && toggleHandler) {
+    toggleBtn.onclick = () => update(async () => {
+      const visited = await toggleHandler!(kind, visitedId(kind, feature));
+      feature.properties = { ...feature.properties, visited: visited ? 1 : 0 };
+    });
+  }
   if (homeBtn && homeHandler) {
-    homeBtn.addEventListener(
-      "click",
-      async () => {
-        homeBtn.disabled = true;
-        homeBtn.textContent = "Setting…";
-        await homeHandler!(ll[0], ll[1]);
-        // Re-render so this place picks up the 🏠 badge (and drops the now-
-        // redundant button) when the snap resolved to this very city. A snap to
-        // a *different* city just re-renders the button, ready to use again.
-        p.setHTML(
-          contentFor(kind, feature.properties as Record<string, unknown> | null, true, isHomeFeature(kind, feature)),
-        );
-        wirePopupActions(p, kind, feature, ll);
-      },
-      { once: true },
-    );
+    homeBtn.onclick = () => update(() => homeHandler!(ll[0], ll[1]));
   }
 }
 
@@ -634,4 +616,21 @@ export function openFeaturePopup(map: MlMap, kind: LayerKind, feature: Feature):
   popup.on("close", () => {
     if (pinnedId === id) pinnedId = null;
   });
+}
+
+export async function fitVisited(map: MlMap) {
+  const bounds = new maplibregl.LngLatBounds();
+  const features = currentLayer === "cities" ? await taggedCities()
+    : currentLayer === "states" ? await taggedStates() : await taggedCountries();
+  for (const feature of features.features) {
+    if (!feature.properties?.visited) continue;
+    const [west, south, east, north] = geomBbox(feature.geometry);
+    bounds.extend([west, Math.max(-85, south)]);
+    bounds.extend([east, Math.min(85, north)]);
+  }
+  if (bounds.isEmpty()) {
+    showToast("No visits in this view yet.");
+    return;
+  }
+  map.fitBounds(bounds, { padding: 42, maxZoom: 8, duration: 650 });
 }
