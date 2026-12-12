@@ -103,22 +103,10 @@ function furthestSection(f: Furthest | null): string {
 export function renderStats(el: HTMLElement, stats: Stats): void {
   el.hidden = false;
   const usRow = stats.usStates !== null ? progressRow("U.S. states", stats.usStates, US_STATES) : "";
+  for (const kind of ["countries", "states", "cities"] as const) {
+    document.getElementById("count-" + kind)!.textContent = String(stats[kind]);
+  }
   el.innerHTML = `
-    <h2>Your footprint</h2>
-    <div class="stat-grid">
-      <div class="stat-cell">
-        <span class="stat-value">${stats.countries}</span>
-        <span class="stat-label">Countries</span>
-      </div>
-      <div class="stat-cell">
-        <span class="stat-value">${stats.states}</span>
-        <span class="stat-label">Regions</span>
-      </div>
-      <div class="stat-cell">
-        <span class="stat-value">${stats.cities}</span>
-        <span class="stat-label">Cities</span>
-      </div>
-    </div>
     ${continentBreakdown(stats.continentBreakdown)}
     <div class="progress-list">
       ${progressRow("Countries", stats.countries, WORLD_COUNTRIES)}

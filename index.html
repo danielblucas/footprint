@@ -46,7 +46,6 @@
             <img src="/logo.svg" alt="" class="brand-mark" width="40" height="40" />
             <div class="brand-text">
               <h1>Footprint</h1>
-              <p class="tagline">Your travels, mapped.</p>
             </div>
           </div>
         </header>
@@ -62,22 +61,21 @@
           />
           <ul id="search-results" class="search-results" hidden></ul>
         </section>
-        <section id="layer-toggles" class="layer-toggles" hidden>
-          <h2>View</h2>
-          <label><input type="radio" name="layer" value="countries" checked /> <span>Countries</span></label>
-          <label><input type="radio" name="layer" value="states" /> <span>Regions</span></label>
-          <label><input type="radio" name="layer" value="cities" /> <span>Cities</span></label>
+        <section id="layer-toggles" class="layer-toggles" aria-label="Map layers and visit counts" hidden>
+          <label><input type="radio" name="layer" value="countries" checked /> <span class="layer-count" id="count-countries"></span><span>Countries</span></label>
+          <label><input type="radio" name="layer" value="states" /> <span class="layer-count" id="count-states"></span><span>Regions</span></label>
+          <label><input type="radio" name="layer" value="cities" /> <span class="layer-count" id="count-cities"></span><span>Cities</span></label>
           <div class="map-tools">
             <button id="fit-visited" type="button">Fit visited places</button>
             <span class="legend">Visited</span>
           </div>
         </section>
+        <section id="stats" class="stats" aria-label="Travel statistics" hidden></section>
         <section id="dropzone" class="dropzone">
-          <p>Import Google Timeline JSON</p>
-          <p class="hint"><button type="button" id="choose-file" class="link">Choose a file</button> or drop it here<input type="file" id="file-input" accept=".json,application/json" hidden /></p>
+          <p class="first-import">Import Google Timeline JSON</p>
+          <p class="hint"><button type="button" id="choose-file" class="link"><span class="first-import">Choose a file</span><span class="repeat-import">＋ &nbsp;Import Timeline</span></button><span class="first-import"> or drop it here</span><input type="file" id="file-input" accept=".json,application/json" hidden /></p>
         </section>
         <div id="sync-status" role="status" hidden></div>
-        <section id="stats" class="stats" hidden></section>
         <section id="onboarding" class="onboarding">
           <p class="onboarding-lead">Footprint lights up every country, region, and city you've visited — straight from your Google Maps Timeline. Drop your export above to begin.</p>
           <details class="onboarding-how">
