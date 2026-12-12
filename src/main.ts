@@ -6,7 +6,7 @@ import { setupDropzone } from "./import/dropzone";
 import { joinVisits, nearestCity } from "./geo/spatialJoin";
 import { loadVisited, saveVisited, saveRawImport, mergeVisited, isTauri, fromCache } from "./store/visitedFile";
 import { createMap, setMapTheme, setProjection, type MapTheme, type MapProjection } from "./map/map";
-import { initLayers, setLayer, applyLayer, initInteractions, setToggleHandler, setHomeHandler, setHomePoint, flyToFeature, openFeaturePopup, fitVisited } from "./map/layers";
+import { initLayers, setLayer, applyLayer, initInteractions, setToggleHandler, setHomeHandler, setHomePoint, flyToFeature, openFeaturePopup, frameGlobe, fitVisited } from "./map/layers";
 import { renderStats } from "./ui/sidebar";
 import { initSearch, resolveFeature } from "./ui/search";
 import { showToast } from "./ui/toast";
@@ -31,7 +31,9 @@ function applyThemeToDocument(theme: MapTheme) {
 }
 
 function loadProjection(): MapProjection {
-  return localStorage.getItem(PROJECTION_KEY) === "globe" ? "globe" : "flat";
+  const saved = localStorage.getItem(PROJECTION_KEY);
+  if (saved === "flat" || saved === "globe") return saved;
+  return isMobile() ? "globe" : "flat";
 }
 function saveProjection(projection: MapProjection) {
   localStorage.setItem(PROJECTION_KEY, projection);
@@ -298,6 +300,27 @@ async function bootstrap() {
   current = await loadVisited();
   fileInput.disabled = false;
   await renderFromCurrent();
+  if (isMobile()) {
+    const key = "footprint.mobileCamera";
+    let restored = false;
+    try {
+      const view = JSON.parse(localStorage.getItem(key) ?? "null");
+      if (view?.projection === currentProjection &&
+          [view.lng, view.lat, view.zoom].every(Number.isFinite) && Math.abs(view.lat) <= 90) {
+        map.jumpTo({ center: [view.lng, view.lat], zoom: view.zoom });
+        restored = true;
+      }
+    } catch { /* Invalid or unavailable preferences use the initial view. */ }
+    if (!restored && currentProjection === "globe") await frameGlobe(map);
+    // Only remember deliberate navigation, never a snapshot or file import.
+    map.on("moveend", event => {
+      if (!event.originalEvent || !isMobile()) return;
+      const { lng, lat } = map.getCenter();
+      try {
+        localStorage.setItem(key, JSON.stringify({ lng, lat, zoom: map.getZoom(), projection: currentProjection }));
+      } catch { /* Map navigation still works when storage is full. */ }
+    });
+  }
   initInteractions(map);
   setToggleHandler(toggleVisited);
   setHomeHandler(setHome);

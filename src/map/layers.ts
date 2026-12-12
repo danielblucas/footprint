@@ -618,7 +618,38 @@ export function openFeaturePopup(map: MlMap, kind: LayerKind, feature: Feature):
   });
 }
 
+// Center the smallest longitude arc containing the visited mainland labels.
+// Cutting at the largest empty gap also handles trips across the date line.
+export async function frameGlobe(map: MlMap, animate = false) {
+  const points = (await loadCountries()).features
+    .filter(f => layerState.visitedCountries.has(countryIso(f)))
+    .map(f => anchorFor("countries", f));
+  if (!points.length) return;
+  const xs = points.map(p => p[0]).sort((a, b) => a - b);
+  const ys = points.map(p => p[1]);
+  let gap = xs[0] + 360 - xs[xs.length - 1];
+  let east = xs[xs.length - 1];
+  for (let i = 1; i < xs.length; i++) {
+    if (xs[i] - xs[i - 1] > gap) {
+      gap = xs[i] - xs[i - 1];
+      east = xs[i - 1];
+    }
+  }
+  const lng = east - (360 - gap) / 2;
+  const lat = Math.max(-65, Math.min(65, (Math.max(...ys) + Math.min(...ys)) / 2));
+  const { clientWidth, clientHeight } = map.getContainer();
+  // MapLibre scales the globe by sec(latitude). Allow for perspective.
+  const diameter = Math.min(clientWidth, clientHeight) * 1.06;
+  const zoom = Math.log2(diameter * Math.PI * Math.cos(lat * Math.PI / 180) / 512);
+  map.easeTo({ center: [lng < -180 ? lng + 360 : lng, lat], zoom,
+    pitch: 0, bearing: 0, duration: animate ? 650 : 0 });
+}
+
 export async function fitVisited(map: MlMap) {
+  if (currentLayer === "countries" && layerState.visitedCountries.size &&
+      map.getProjection().type === "globe") {
+    return frameGlobe(map, true);
+  }
   const bounds = new maplibregl.LngLatBounds();
   const features = currentLayer === "cities" ? await taggedCities()
     : currentLayer === "states" ? await taggedStates() : await taggedCountries();
